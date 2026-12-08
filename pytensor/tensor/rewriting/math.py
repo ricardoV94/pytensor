@@ -113,6 +113,7 @@ from pytensor.tensor.rewriting.blockwise import blockwise_of
 from pytensor.tensor.rewriting.elemwise import apply_local_dimshuffle_merge
 from pytensor.tensor.shape import Shape, Shape_i, specify_shape
 from pytensor.tensor.subtensor import (
+    AdvancedSubtensor,
     Subtensor,
     _is_provably_non_negative,
     _is_provably_positive,
@@ -1948,6 +1949,37 @@ def local_elemwise_sub_zeros(fgraph, node):
         return [res]
 
 
+def _is_provably_non_negative_reciprocal(var):
+    view_ops = DimShuffle | Subtensor | AdvancedSubtensor
+    while isinstance(var.owner_op, view_ops):
+        var = var.owner.inputs[0]
+
+    op = var.owner_op
+    if not isinstance(op, Elemwise) or not var.dtype.startswith("float"):
+        return False
+
+    match op.scalar_op, var.owner.inputs:
+        case (
+            (ps.Reciprocal(), [base])
+            | (ps.TrueDiv(), [TensorConstant(unique_value=1), base])
+            | (ps.Pow(), [base, TensorConstant(unique_value=-1)])
+        ):
+            pass
+        case _:
+            return False
+
+    while isinstance(base.owner_op, view_ops):
+        base = base.owner.inputs[0]
+
+    # A nonnegative float can still be -0.0, whose reciprocal is -inf.
+    op = base.owner_op
+    return (
+        base.dtype.startswith("float")
+        and isinstance(op, Elemwise)
+        and isinstance(op.scalar_op, ps.Abs | ps.Exp | ps.Exp2 | ps.Sqr)
+    )
+
+
 @register_canonicalize("nan_unsafe")
 @register_specialize("nan_unsafe")
 @node_rewriter([ge, gt, le, lt])
@@ -1968,7 +2000,9 @@ def non_negative_comparison(fgraph, node):
         resolved = bound_value <= 0 if lower_bound == inclusive else bound_value < 0
         if not resolved:
             continue
-        if _is_provably_non_negative(value):
+        if _is_provably_non_negative(value) or _is_provably_non_negative_reciprocal(
+            value
+        ):
             return [
                 broadcast_like_elemwise(
                     np.array(lower_bound), node, fgraph=fgraph, stack_trace=True
