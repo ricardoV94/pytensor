@@ -2472,6 +2472,23 @@ def local_careduce_of_dimshuffle(fgraph, node):
     return [node.op.clone(axis=new_axis)(x)]
 
 
+@register_canonicalize("shape_unsafe")
+@node_rewriter([All, Any])
+def local_all_any_alloc_identity(fgraph, node):
+    """Fold total All(True) and Any(False) reductions even for empty allocations."""
+    [allocated] = node.inputs
+    if node.out.ndim != 0 or not isinstance(allocated.owner_op, Alloc):
+        return
+
+    fill = allocated.owner.inputs[0]
+    if (
+        isinstance(fill, TensorConstant)
+        and fill.ndim == 0
+        and fill.data == bool(node.op.scalar_op.identity)
+    ):
+        return [fill]
+
+
 @register_specialize
 @node_rewriter([Sum, Prod, ProdWithoutZeros, Max, Min, All, Any])
 def local_careduce_of_alloc(fgraph, node):

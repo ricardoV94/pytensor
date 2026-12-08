@@ -3653,6 +3653,23 @@ class TestLocalSumProd:
         assert reduced == 3.0
         np.testing.assert_array_equal(kept, [3.0, 3.0])
 
+    @pytest.mark.parametrize("reduce, identity", [(pt_all, True), (pt_any, False)])
+    def test_total_logical_reduce_of_alloc_identity_pregrad(self, reduce, identity):
+        size = pt.lscalar("size")
+        fill = pt.constant(np.bool_(identity))
+        allocated = pt.alloc(fill, size, 2)
+        opposite = reduce(pt.alloc(np.bool_(not identity), size, 2))
+        partial = reduce(allocated, axis=0)
+
+        result = RewriteTester(
+            [size],
+            [reduce(allocated), opposite, partial],
+            include=("canonicalize", "stabilize"),
+        )
+        result.assert_graph(fill, opposite, partial, strict_dtype=True)
+        result.assert_eval(0)
+        result.assert_eval(3)
+
     @pytest.mark.parametrize("reduce_op", [Max, Min, All, Any])
     def test_local_careduce_of_alloc_idempotent(self, reduce_op):
         # Idempotent reductions (max/min/all/any) over the alloc's broadcast axes
