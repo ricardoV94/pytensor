@@ -1869,6 +1869,32 @@ class TestFuncInverse:
         assert len(topo) == 1
 
 
+@pytest.mark.parametrize("constant_first", [False, True])
+@pytest.mark.parametrize("scalar_condition", [False, True])
+def test_unary_switch_lift_scalar_constant(constant_first, scalar_condition):
+    make_condition = pt.scalar if scalar_condition else pt.vector
+    condition = make_condition("condition", dtype="bool")
+    x = pt.fvector("x")
+    branches = (np.float64(-np.inf), x) if constant_first else (x, np.float64(-np.inf))
+    selected = switch(condition, *branches)
+    out = log1mexp(selected)
+    folded = np.array([-0.0], dtype=out.dtype)
+    transformed = log1mexp(x.astype(selected.dtype))
+    expected_branches = (
+        (folded, transformed) if constant_first else (transformed, folded)
+    )
+
+    result = RewriteTester([condition, x], [out])
+    result.assert_graph(switch(condition, *expected_branches), strict_dtype=True)
+    conditions = (
+        (False, True)
+        if scalar_condition
+        else ([True, False, True], [False, True, False])
+    )
+    for value in conditions:
+        result.assert_eval(value, np.array([-1000, -1, 0], dtype="float32"))
+
+
 class TestExpLog:
     def setup_method(self):
         mode = get_default_mode()

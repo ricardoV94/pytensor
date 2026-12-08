@@ -667,6 +667,29 @@ def local_log_sqrt_sqr(fgraph, node):
     return [new_out]
 
 
+@register_canonicalize
+@node_rewriter([exp, expm1, log1pexp, log1mexp])
+def local_unary_switch_lift(fgraph, node):
+    """Lift switches with a scalar constant branch through exp and log variants."""
+    [value] = node.inputs
+    if value.owner_op != switch:
+        return
+
+    condition, *branches = value.owner.inputs
+    if not any(
+        isinstance(branch, TensorConstant) and all(branch.type.broadcastable)
+        for branch in branches
+    ):
+        return
+
+    # Apply the unary op after the same dtype promotion as the original Switch.
+    result = switch(
+        condition, *(node.op(cast(branch, value.dtype)) for branch in branches)
+    )
+    copy_stack_trace(node.outputs[0], result)
+    return [result]
+
+
 @register_specialize
 @node_rewriter([exp, expm1, log1pexp, log1mexp])
 def local_exp_log_nan_switch(fgraph, node):
