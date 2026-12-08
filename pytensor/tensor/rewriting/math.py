@@ -3568,6 +3568,41 @@ register_stabilize(log1p_neg_sigmoid, name="log1p_neg_sigmoid")
 register_specialize(log1p_neg_sigmoid, name="log1p_neg_sigmoid")
 
 
+@register_stabilize
+@node_rewriter([switch])
+def local_switch_same_negative_softplus(fgraph, node):
+    """Share the softplus across both branches of a switch."""
+    condition, *branches = node.inputs
+    inputs = []
+    for branch in branches:
+        if len(fgraph.clients[branch]) != 1:
+            return
+        match branch.owner_op_and_inputs:
+            case (Elemwise(ps.Neg()), inner):
+                pass
+            case (
+                Elemwise(ps.Mul()),
+                TensorConstant(unique_value=-1) as scale,
+                inner,
+            ) if all(scale.type.broadcastable):
+                pass
+            case _:
+                return
+        match inner.owner_op_and_inputs:
+            case (Elemwise(ps_math.Softplus()), x) if len(fgraph.clients[inner]) == 1:
+                inputs.append(x)
+            case _:
+                return
+
+    left, right = inputs
+    if left.dtype != right.dtype:
+        return
+    result = -softplus(switch(condition, left, right))
+    if result.type == node.out.type:
+        copy_stack_trace(node.out, result)
+        return [result]
+
+
 def is_1pexp(t, only_process_constants=True):
     """
 

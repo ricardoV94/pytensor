@@ -122,6 +122,7 @@ from pytensor.tensor.rewriting.math import (
     local_reduce_broadcastable,
     local_reduce_chain,
     local_sum_prod_of_mul_or_div,
+    local_switch_same_negative_softplus,
     local_useless_abs,
     mul_canonizer,
     non_negative_comparison,
@@ -4780,6 +4781,61 @@ class TestSigmoidRewrites:
             f = pytensor.function([x, lr], ux, mode=mode)
             ux_v = f([[50]], 0.1)
             assert not np.isnan(ux_v)
+
+
+def test_switch_same_negative_softplus():
+    condition = pt.vector("condition", dtype="bool")
+    left = pt.dvector("left")
+    right = pt.dvector("right")
+    lp = switch(condition, -softplus(left), -softplus(right))
+    result = RewriteTester([condition, left, right], [lp], include="stabilize")
+    result.assert_graph(-softplus(switch(condition, left, right)), strict_dtype=True)
+    result.assert_eval(
+        [True, False, True, False],
+        [-1000.0, np.nan, np.inf, np.nan],
+        [np.nan, 40.0, np.nan, -40.0],
+    )
+
+
+def test_switch_same_negative_softplus_preserves_other_clients_and_promotion():
+    condition = pt.vector("condition", dtype="bool")
+    x = pt.fvector("x")
+    y = pt.fvector("y")
+    z = pt.dvector("z")
+    left, right = -softplus(x), -softplus(y)
+    outputs = [
+        switch(condition, left, right),
+        right.owner.inputs[0],
+        switch(condition, -softplus(-x), -softplus(z)),
+    ]
+    result = RewriteTester(
+        [condition, x, y, z],
+        outputs,
+        include=None,
+        custom_rewrite=local_switch_same_negative_softplus,
+    )
+    result.assert_graph(*outputs, strict_dtype=True)
+
+
+def test_switch_same_negative_softplus_pregrad():
+    value = pt.vector("value", dtype="bool")
+    logit = pt.dvector("logit")
+    p = sigmoid(logit)
+    lp = switch(value, log(p), log(1 - p))
+    result = RewriteTester([value, logit], [lp], include=("canonicalize", "stabilize"))
+    result.assert_graph(-softplus(switch(value, -logit, logit)), strict_dtype=True)
+
+    rewritten_value, rewritten_logit = result.rewr_fg.inputs
+    [rewritten_lp] = result.rewr_fg.outputs
+    dl = pytensor.grad(rewritten_lp.sum(), rewritten_logit)
+    fn = function([rewritten_value, rewritten_logit], dl, mode=Mode(linker="py"))
+    tail = np.exp(-40.0)
+    np.testing.assert_allclose(
+        fn([True, False, True, False], [40.0, -40.0, -40.0, 40.0]),
+        [tail, -tail, 1.0, -1.0],
+        rtol=1e-14,
+        atol=0,
+    )
 
 
 class TestSoftplusRewrites:
