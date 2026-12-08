@@ -72,6 +72,7 @@ from pytensor.tensor.math import (
     ge,
     gt,
     int_div,
+    isnan,
     ive,
     kve,
     le,
@@ -1945,6 +1946,27 @@ def non_negative_comparison(fgraph, node):
                 )
             ]
     return None
+
+
+@register_canonicalize
+@register_specialize
+@node_rewriter([le, ge])
+def local_sigmoid_upper_bound(fgraph, node):
+    """Replace a real sigmoid's inclusive upper bound with a NaN check."""
+    value, bound = node.inputs if node.op == le else node.inputs[::-1]
+    if (
+        not isinstance(bound, TensorConstant)
+        or not all(bound.type.broadcastable)
+        or bound.dtype in complex_dtypes
+    ):
+        return
+
+    match value.owner_op_and_inputs:
+        case (Elemwise(ps_math.Sigmoid()), x) if x.dtype not in complex_dtypes:
+            if bound.unique_value >= 1:
+                result = ~isnan(x)
+                copy_stack_trace(node.out, result)
+                return [result]
 
 
 @register_useless

@@ -1231,6 +1231,20 @@ def test_non_negative_comparison_unresolved():
     result.assert_graph(*outputs)
 
 
+def test_sigmoid_upper_bound():
+    x = pt.dvector("x")
+    p = sigmoid(x)
+    one = pt.constant([1.0])
+    two = pt.constant([2.0])
+    undecided = [p < one, p <= pt.constant([0.9]), p <= pt.constant([np.nan]), x <= one]
+    result = RewriteTester(
+        [x], [p <= one, ge(two, p), p >= one, *undecided], exclude=["nan_unsafe"]
+    )
+    valid = ~pt.isnan(x)
+    result.assert_graph(valid, valid, p >= one, *undecided)
+    result.assert_eval(np.array([-np.inf, -1000.0, 0.0, 1000.0, np.inf, np.nan]))
+
+
 class TestLocalUselessElemwiseComparison:
     def setup_method(self):
         self.rng = np.random.default_rng(utt.fetch_seed())
