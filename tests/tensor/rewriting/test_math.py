@@ -1895,12 +1895,32 @@ def test_unary_switch_lift_scalar_constant(constant_first, scalar_condition):
         result.assert_eval(value, np.array([-1000, -1, 0], dtype="float32"))
 
 
+def test_log1mexp_log1mexp_switch_pregrad():
+    condition = pt.vector("condition", dtype="bool")
+    x = pt.dvector("x")
+    out = log1mexp(switch(condition, log1mexp(x), -np.inf))
+    result = RewriteTester([condition, x], [out], include=("canonicalize", "stabilize"))
+    expected = switch(
+        condition, switch(x <= np.array([0.0]), x, np.array([np.nan])), np.array([-0.0])
+    )
+    result.assert_graph(expected, strict_dtype=True)
+
+    condition, x = result.rewr_fg.inputs
+    [out] = result.rewr_fg.outputs
+    gradient = function(
+        [condition, x], pytensor.grad(out.sum(), x), mode=Mode(linker="py")
+    )
+    np.testing.assert_array_equal(gradient([True, False], [-1000.0, -1.0]), [1.0, 0.0])
+    np.testing.assert_array_equal(gradient([False, True], [-1000.0, -1.0]), [0.0, 1.0])
+
+
 class TestExpLog:
     def setup_method(self):
         mode = get_default_mode()
         self.mode = mode.including(
             "local_exp_log",
             "local_exp_log_nan_switch",
+            "local_log1mexp_log1mexp",
         ).excluding("fusion")
 
     def test_log_exp(self):

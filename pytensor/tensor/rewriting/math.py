@@ -761,12 +761,19 @@ def local_exp_log_nan_switch(fgraph, node):
         new_out = switch(ge(x, 0), log1p(-x), np.asarray(np.nan, old_out.dtype))
         return [new_out]
 
-    # Case for log1mexp(log1mexp(x)) -> x
-    if isinstance(prev_op, ps_math.Log1mexp) and isinstance(node_op, ps_math.Log1mexp):
-        x = x.owner.inputs[0]
-        old_out = node.outputs[0]
-        new_out = switch(le(x, 0), x, np.asarray(np.nan, old_out.dtype))
-        return [new_out]
+
+@register_stabilize
+@register_specialize
+@node_rewriter([log1mexp])
+def local_log1mexp_log1mexp(fgraph, node):
+    """Cancel nested log complements before either pullback is generated."""
+    [inner] = node.inputs
+    op = inner.owner_op
+    if isinstance(op, Elemwise) and isinstance(op.scalar_op, ps_math.Log1mexp):
+        [x] = inner.owner.inputs
+        out = switch(le(x, 0), x, np.asarray(np.nan, node.out.dtype))
+        copy_stack_trace(node.out, out)
+        return [out]
 
 
 @register_canonicalize
