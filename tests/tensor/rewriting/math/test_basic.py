@@ -1148,6 +1148,17 @@ def test_log1p():
     assert [node.op for node in f.maker.fgraph.toposort()] == [log1p]
 
 
+def test_log1p_exact_offset():
+    x = pt.dscalar("x")
+    close_to_one = np.nextafter(1.0, 2.0)
+    exact = log(1 + x)
+    inexact = log(close_to_one + x)
+
+    result = RewriteTester([x], [exact, inexact], include=("canonicalize", "stabilize"))
+    result.assert_graph(log1p(x), inexact, strict_dtype=True)
+    result.assert_eval(0.25)
+
+
 def test_local_elemwise_sub_zeros():
     scal = scalar()
     vect = vector()
@@ -2107,6 +2118,49 @@ class TestExpLog:
         expected = data_valid
         np.testing.assert_almost_equal(f(data_valid), expected)
         assert np.all(np.isnan(f(data_invalid)))
+
+    def test_unit_offset_cancellation(self):
+        x = pt.dvector("x")
+        one = np.array([1.0])
+        nearby = np.nextafter(one, 2.0)
+        guarded = switch(x >= 0.0, x - one, np.nan)
+        outputs = [
+            one + expm1(x),
+            -one - expm1(x),
+            (one + x) - one,
+            one + (x - one),
+            one - (one - x),
+            one + guarded,
+            log1p(-(one + x)),
+            nearby + expm1(x),
+        ]
+
+        result = RewriteTester([x], outputs, include="stabilize")
+        result.assert_graph(
+            exp(x),
+            -exp(x),
+            x,
+            x,
+            x,
+            switch(x >= np.array([0.0]), x, np.array([np.nan])),
+            log(-x),
+            nearby + expm1(x),
+            strict_dtype=True,
+        )
+        data = np.array([-40, -1e-20, 0, 1e-20])
+        np.testing.assert_allclose(
+            result.rewr_fn(data),
+            [
+                np.exp(data),
+                -np.exp(data),
+                data,
+                data,
+                data,
+                [np.nan, np.nan, 0, 1e-20],
+                [np.log(40), np.log(1e-20), -np.inf, np.nan],
+                nearby + np.expm1(data),
+            ],
+        )
 
     @pytest.mark.parametrize(
         ["nested_expression", "expected_switches"],

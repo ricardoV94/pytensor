@@ -787,6 +787,149 @@ def local_exp_log_nan_switch(fgraph, node):
         return [new_out]
 
 
+def broadcastable_constant(value):
+    """Return a scalar constant without dropping any non-broadcastable axes."""
+    if not all(value.type.broadcastable):
+        return None
+    if isinstance(value.owner_op, DimShuffle):
+        [value] = value.owner.inputs
+    if isinstance(value, TensorConstant) and all(value.type.broadcastable):
+        return value.unique_value
+    return None
+
+
+def negated_float_argument(value):
+    """Return the argument of an exact, type-preserving floating-point negation."""
+    if value.type.numpy_dtype.kind != "f":
+        return None
+
+    match value.owner_op_and_inputs:
+        case Elemwise(ps.Neg()), x:
+            return x
+        case Elemwise(ps.Mul()), left, right:
+            if right.type == value.type and broadcastable_constant(left) == -1:
+                return right
+            if left.type == value.type and broadcastable_constant(right) == -1:
+                return left
+    return None
+
+
+def float_unit_offset(value):
+    """Match a type-preserving binary offset of the form ±x ± 1."""
+    if value.type.numpy_dtype.kind != "f":
+        return None
+
+    positive = negated_float_argument(value)
+    sign = 1
+    if positive is not None:
+        value, sign = positive, -1
+
+    match value.owner_op_and_inputs:
+        case Elemwise(ps.Add() | ps.Sub() as scalar_op), left, right:
+            subtraction = isinstance(scalar_op, ps.Sub)
+            offset = broadcastable_constant(right)
+            if offset in (1, -1) and left.type == value.type:
+                return left, sign, offset * (-sign if subtraction else sign)
+            offset = broadcastable_constant(left)
+            if offset in (1, -1) and right.type == value.type:
+                return right, -sign if subtraction else sign, offset * sign
+    return None
+
+
+def nan_switch_branches(value):
+    """Match a floating switch with a broadcastable NaN arm and no promotion."""
+    if value.owner_op != switch or value.type.numpy_dtype.kind != "f":
+        return None
+    condition, if_true, if_false = value.owner.inputs
+    if condition.dtype != "bool":
+        return None
+    for live, other, reversed_arms in (
+        (if_true, if_false, False),
+        (if_false, if_true, True),
+    ):
+        nan = broadcastable_constant(other)
+        if live.dtype == value.dtype and nan is not None and np.isnan(nan):
+            return condition, live, other, reversed_arms
+    return None
+
+
+def log_unit_offset_replacement(op, value):
+    """Cancel a unit offset with its matching logarithm."""
+    match float_unit_offset(value):
+        case argument, sign, 1 if op == log:
+            return log1p(argument if sign == 1 else neg(argument))
+        case argument, sign, -1 if op == log1p:
+            return log(argument if sign == 1 else neg(argument))
+    return None
+
+
+@register_stabilize
+@register_specialize
+@node_rewriter([log1p])
+def local_log1p_unit_offset(fgraph, node):
+    """Cancel exact unit offsets introduced after canonicalization.
+
+    log1p(x - 1) -> log(x)
+    log1p(-1 - x) -> log(-x)
+    """
+    [value] = node.inputs
+    result = log_unit_offset_replacement(log1p, value)
+    if result is not None and result.type == node.out.type:
+        copy_stack_trace(node.out, result)
+        return [result]
+
+
+@register_stabilize
+@register_specialize
+@node_rewriter([add, sub])
+def local_cancel_unit_offsets(fgraph, node):
+    """Cancel unit offsets around expm1 or a second exact unit offset.
+
+    1 + expm1(x) -> exp(x)
+    -1 - expm1(x) -> -exp(x)
+    1 + (x - 1) -> x
+    1 + switch(c, x - 1, nan) -> switch(c, x, nan)
+
+    Match only binary, type-preserving floating offsets by exact units.
+    Do the cancellation in the live arm before lifting through a switch.
+    """
+
+    def cancel(value, sign, offset):
+        if sign == offset:
+            match value.owner_op_and_inputs:
+                case Elemwise(ps.Expm1()), x:
+                    result = exp(x)
+                    return result if sign == 1 else neg(result)
+
+        match float_unit_offset(value):
+            case argument, inner_sign, inner_offset if sign * inner_offset == -offset:
+                return argument if sign * inner_sign == 1 else neg(argument)
+        return None
+
+    outer_offset = float_unit_offset(node.out)
+    if outer_offset is None:
+        return None
+    value, sign, offset = outer_offset
+    result = cancel(value, sign, offset)
+    if result is None:
+        branches = nan_switch_branches(value)
+        if branches is None:
+            return None
+        condition, live, nan, reversed_arms = branches
+        result = cancel(live, sign, offset)
+        if result is None:
+            return None
+        result = (
+            switch(condition, nan, result)
+            if reversed_arms
+            else switch(condition, result, nan)
+        )
+
+    if result.type == node.out.type:
+        copy_stack_trace(node.out, result)
+        return [result]
+
+
 @register_canonicalize
 @register_stabilize
 @register_specialize
@@ -2929,39 +3072,49 @@ def local_abs_merge(fgraph, node):
         ]
 
 
+@register_canonicalize
 @register_stabilize
 @register_specialize
 @node_rewriter([log])
 def local_log1p(fgraph, node):
-    # log(1+x) -> log1p(x)
-    # log(1-x) -> log1p(-x)
+    """Use log1p when the constant offset is exactly one.
+
+    log(1 + x) -> log1p(x)
+    log(1 - x) -> log1p(-x)
+    """
     (log_arg,) = node.inputs
-    if log_arg.owner and log_arg.owner.op == add:
+    log_arg_op = log_arg.owner_op
+    # A negation lifted through a NaN arm can expose -(x - 1).
+    if negated_float_argument(log_arg) is not None:
+        result = log_unit_offset_replacement(log, log_arg)
+        if result is not None and result.type == node.out.type:
+            copy_stack_trace(node.out, result)
+            return [result]
+
+    if log_arg_op == add:
         scalars, _scalar_inputs, nonconsts = scalarconsts_rest(
             log_arg.owner.inputs, only_process_constants=True
         )
         # scalar_inputs are potentially dimshuffled and second'd scalars
-        if scalars and isclose(np.sum(scalars), 1):
-            if nonconsts:
-                new_out = log1p(variadic_add(*nonconsts))
-                return [
-                    broadcast_like_elemwise(
-                        new_out, node, fgraph=fgraph, stack_trace=True
-                    )
-                ]
+        if nonconsts and scalars and np.sum(scalars) == 1:
+            new_out = log1p(variadic_add(*nonconsts))
+            return [
+                broadcast_like_elemwise(new_out, node, fgraph=fgraph, stack_trace=True)
+            ]
 
-    elif log_arg.owner and log_arg.owner.op == sub:
+    elif log_arg_op == sub:
         one, other = log_arg.owner.inputs
         try:
             one = get_underlying_scalar_constant_value(one, only_process_constants=True)
         except NotScalarConstantError:
-            return
+            return None
 
         if one != 1:
-            return
+            return None
 
         new_out = log1p(neg(other))
         return [broadcast_like_elemwise(new_out, node, fgraph=fgraph, stack_trace=True)]
+    return None
 
 
 def add_calculate(num, denum, aslist=False, out_type=None):
