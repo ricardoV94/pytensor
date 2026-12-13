@@ -630,6 +630,32 @@ def local_exp_log(fgraph, node):
     return rewrite_unary_inverse_through_switch(fgraph, node, exp_log_replacement)
 
 
+@register_stabilize
+@node_rewriter([log])
+def local_log_expm1(fgraph, node):
+    """Stabilize a logged expm1, cancelling any adjacent inverse first.
+
+    log(expm1(softplus(x))) -> x
+    log(expm1(log1p(x))) -> log(x)
+    log(expm1(x)) -> x + log1mexp(-x)
+    """
+    [value] = node.inputs
+    match value.owner_op_and_inputs:
+        case Elemwise(ps.Expm1()), x if value.type.numpy_dtype.kind == "f":
+            # Use the original logarithm's domain when it subsumes the inverse's.
+            match x.owner_op_and_inputs:
+                case Elemwise(ps_math.Softplus()), arg:
+                    result = cast(arg, value.dtype)
+                case Elemwise(ps.Log1p()), arg:
+                    result = log(cast(arg, value.dtype))
+                case _:
+                    x = cast(x, value.dtype)
+                    result = x + log1mexp(-x)
+            result.tag.values_eq_approx = values_eq_approx_remove_inf
+            copy_stack_trace(node.out, result)
+            return [result]
+
+
 def broadcastable_constant(value):
     """Return a scalar constant without dropping any non-broadcastable axes."""
     if not all(value.type.broadcastable):

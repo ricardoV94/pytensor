@@ -1937,6 +1937,29 @@ class TestExpLog:
         assert len(ops_graph) == 0
         np.testing.assert_array_equal(f(data), data)
 
+    def test_log_expm1_stabilization(self):
+        x = pt.dvector("x")
+        guarded = switch(x >= -1.0, x, np.nan)
+        outputs = [
+            log(expm1(x)),
+            log(expm1(softplus(x))),
+            log(expm1(log1p(x))),
+            log(guarded),
+        ]
+        result = RewriteTester([x], outputs, include="stabilize")
+        result.assert_graph(x + log1mexp(-x), x, log(x), log(x), strict_dtype=True)
+
+        values = np.array([-1.0, 0.0, 1e-20, 1000.0, np.inf, np.nan])
+        np.testing.assert_allclose(
+            result.rewr_fn(values),
+            [
+                [np.nan, -np.inf, np.log(1e-20), 1000.0, np.inf, np.nan],
+                values,
+                [np.nan, -np.inf, np.log(1e-20), np.log(1000.0), np.inf, np.nan],
+                [np.nan, -np.inf, np.log(1e-20), np.log(1000.0), np.inf, np.nan],
+            ],
+        )
+
     @pytest.mark.parametrize("exp_op", [exp, expm1])
     def test_exp_log(self, exp_op):
         # exp(log(x)) -> switch(x >= 0, x, nan)
