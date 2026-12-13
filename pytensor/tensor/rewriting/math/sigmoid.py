@@ -33,16 +33,18 @@ For the same reason, :obj:`local_exp_sigmoid` runs in canonicalize.
 ``exp(x) * q / p`` becomes ``p / p`` and then ``1`` before ``p`` can underflow.
 
 Stabilization can turn a sigmoid ratio inside a logarithm into an
-exponential. In specialize, :obj:`local_exp_log` can cancel the resulting
+exponential. In the same phase, :obj:`local_exp_log` can cancel the resulting
 ``log(exp(x))``, exposing an argument, a sigmoid, or a denominator to the
 enclosing rewrite. For example,
 ``log(sigmoid(t) / sigmoid(-t)) -> log(exp(t)) -> t`` can expose
 ``t = 1 + exp(x)`` inside a reciprocal.
-If those cancellations move into stabilize, these sigmoid rewrites can drop
-their specialize registrations.
 """
 
-from pytensor.graph.rewriting.basic import PatternNodeRewriter, node_rewriter
+from pytensor.graph.rewriting.basic import (
+    PatternNodeRewriter,
+    copy_stack_trace,
+    node_rewriter,
+)
 from pytensor.tensor.math import (
     add,
     exp,
@@ -67,8 +69,8 @@ from pytensor.tensor.rewriting.math.basic import (
     get_clients_at_depth1,
     get_clients_at_depth2,
     is_1pexp,
+    log1p_neg_sigmoid_replacement,
     mul_div_factors,
-    real_var,
     signed_real_var,
 )
 from pytensor.tensor.type import values_eq_approx_remove_inf
@@ -195,18 +197,25 @@ local_log_sigmoid_to_softplus = PatternNodeRewriter(
 register_stabilize(local_log_sigmoid_to_softplus)
 register_specialize(local_log_sigmoid_to_softplus)
 
-# log1p(-sigmoid(x)) -> -softplus(x)
-local_log1p_neg_sigmoid_to_softplus = PatternNodeRewriter(
-    (log1p, (neg, (sigmoid, real_var("x")))),
-    (neg, (softplus, "x")),
-    allow_multiple_clients=True,
-    values_eq_approx=values_eq_approx_remove_inf,
-    tracks=[sigmoid],
-    get_nodes=get_clients_at_depth2,
-    name="local_log1p_neg_sigmoid_to_softplus",
-)
-register_stabilize(local_log1p_neg_sigmoid_to_softplus)
-register_specialize(local_log1p_neg_sigmoid_to_softplus)
+
+@register_stabilize
+@register_specialize
+@node_rewriter([log1p])
+def local_log1p_neg_sigmoid_to_softplus(fgraph, node):
+    """Stabilize a sigmoid complement with either spelling of negation.
+
+    log1p(-sigmoid(x)) -> -softplus(x)
+    log1p((-1) * sigmoid(x)) -> -softplus(x)
+
+    The guarded inverses use the same matcher when they visit the
+    log1p before this rewrite can stabilize it.
+    """
+    [argument] = node.inputs
+    result = log1p_neg_sigmoid_replacement(argument)
+    if result is not None:
+        result.tag.values_eq_approx = values_eq_approx_remove_inf
+        copy_stack_trace(node.out, result)
+        return [result]
 
 
 @register_canonicalize
