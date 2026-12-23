@@ -45,6 +45,21 @@ def test_convolve1d(mode, bcast_order):
         )
 
 
+def test_convolve1d_valid_long_kernel():
+    signal = dmatrix("signal")
+    kernel = dmatrix("kernel")
+    outputs = [
+        convolve1d(signal, kernel, mode="valid"),
+        convolve1d(kernel, signal[:, ::-1], mode="valid"),
+    ]
+
+    rng = np.random.default_rng(2851)
+    # 64 taps trigger the long-filter loop even though there are 104 outputs.
+    x = rng.standard_normal((2, 167))
+    w = rng.standard_normal((2, 64))
+    compare_numba_and_py([signal, kernel], outputs, [x, w], eval_obj_mode=False)
+
+
 @pytest.mark.parametrize("x_shape", [(10,), (None,)], ids=["static", "dynamic"])
 @pytest.mark.parametrize("mode", ["valid", "full"])
 def test_grad_chained_vectorized_convolve1d(mode, x_shape):
