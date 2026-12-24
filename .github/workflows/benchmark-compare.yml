@@ -35,8 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Retry just the ARM64 Mac after macos-15 exhausted its runner queue.
-        os: [macos-26]
+        # The other three platforms completed in run 51558931683.
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
