@@ -1,4 +1,5 @@
 name: Convolve1d across platforms
+run-name: Convolve1d · 296 cases and CPU-specific loop choices · 8d0f583b8b
 
 on:
   push:
@@ -10,8 +11,8 @@ permissions:
 env:
   PYTHONUTF8: '1'
   BENCH_REPOSITORY: ricardoV94/pytensor
-  BENCH_BASE: 76c1f9ed16102f48e968d66e915c753d24bf49c8
-  BENCH_HEAD: 912828d8a090660611ab8166fbde7a32156f9cd0
+  BENCH_BASE: be57dd560e9835bf0500574b276aa38e4dbb8603
+  BENCH_HEAD: 8d0f583b8b56fb39f2ef6c5f75ab43eb229ffd07
   BENCH_CASE: scripts/benchmarks/convolve1d.py
 
 jobs:
@@ -35,10 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The other three platforms completed in run 51558931683.
-        os: [macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -60,14 +60,12 @@ jobs:
           ref: ${{ needs.resolve.outputs.head }}
           path: revisions/head
           persist-credentials: false
-      - name: Interleave revisions and valid loop cutoffs
+      - name: Interleave the 296 regression cases on main and the PR
         shell: bash
         run: |
-          for spec in 'paired1 831' 'paired2 135' 'paired3 721'; do
-            set -- $spec
-            python scripts/benchmarks/convolve_sweep.py --base revisions/base --head revisions/head \
-              --output benchmark-results --tag "$1" --seed "$2"
-          done
+          python scripts/benchmarks/convolve_sweep.py --suite grid --tag 1 --seed 12258
+          python scripts/benchmarks/convolve_sweep.py --suite grid --tag 2 --seed 25193
+          python scripts/benchmarks/convolve_sweep.py --suite grid --summarize
       - name: Compare revisions
         shell: bash
         env:
@@ -78,6 +76,30 @@ jobs:
           --repository "$BENCH_REPOSITORY" --base "$BASE_SHA" --head "$HEAD_SHA"
           --case-file "$BENCH_CASE" --output benchmark-results
           --batches 15 --calls 100
+      - name: Compare single taps and groups of 4, 8 and 16
+        shell: bash
+        run: |
+          python scripts/benchmarks/convolve_sweep.py --suite groups --tag 1 --seed 12258
+          python scripts/benchmarks/convolve_sweep.py --suite groups --tag 2 --seed 25193
+          python scripts/benchmarks/convolve_sweep.py --suite groups --summarize
+      - name: Compare long-filter cutoffs of 32, 64, 128 and off
+        shell: bash
+        run: |
+          python scripts/benchmarks/convolve_sweep.py --suite cutoff --tag 1 --seed 12258
+          python scripts/benchmarks/convolve_sweep.py --suite cutoff --tag 2 --seed 25193
+          python scripts/benchmarks/convolve_sweep.py --suite cutoff --summarize
+      - name: Check both sides of the few-output rule
+        shell: bash
+        run: |
+          python scripts/benchmarks/convolve_sweep.py --suite few --tag 1 --seed 12258
+          python scripts/benchmarks/convolve_sweep.py --suite few --tag 2 --seed 25193
+          python scripts/benchmarks/convolve_sweep.py --suite few --summarize
+      - name: Check the 32-tap specialization limit
+        shell: bash
+        run: |
+          python scripts/benchmarks/convolve_sweep.py --suite fixed --tag 1 --seed 12258
+          python scripts/benchmarks/convolve_sweep.py --suite fixed --tag 2 --seed 25193
+          python scripts/benchmarks/convolve_sweep.py --suite fixed --summarize
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
